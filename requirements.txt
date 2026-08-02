@@ -1,6 +1,7 @@
 fastapi
-uvicorn
-scikit-learn
-pandas
-joblib
+uvicorn[standard]
 pydantic
+scikit-learn
+joblib
+numpy
+pandas

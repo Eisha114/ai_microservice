@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+Screenshot/
+train_model.ipynb
+README.md
+.venv/
+venv/
+.git/
+.ipynb_checkpoints/
+.env
