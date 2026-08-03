@@ -1,0 +1,109 @@
+# ============================================================================
+# BLACK BOX INTERROGATION — Architecture & Storage Explanation
+# ============================================================================
+# 1. BIND MOUNTS vs NAMED VOLUMES
+#    Bind mounts ek specific host path seedha container mein map karte hain,
+#    using the HOST's own filesystem driver (NTFS via WSL2). Docker is path
+#    ko manage nahi karta — koi lifecycle, koi permission abstraction nahi.
+#    Agar host path missing ho, Docker chup-chaap empty folder bana deta hai
+#    -> "filesystem lockout" (stale/empty data dikhne lagta hai).
+#    Named volumes Docker Engine khud manage karta hai, apni internal
+#    storage area (WSL2 Linux VM ke andar) mein, overlay2 storage driver ke
+#    through. Chunki lifecycle Docker ke paas hai, host OS beech mein file
+#    ko lock/rename/corrupt nahi kar sakta — isliye model weights aur logs
+#    ke liye named volumes safe hain.
+#
+# 2. NETWORK ISOLATION (Bridge Driver)
+#    Har custom bridge network apna khud ka Linux network namespace aur
+#    virtual switch banata hai. backend-net pe attached containers ka
+#    private subnet hota hai; frontend-net wale containers unka traffic
+#    dekh hi nahi sakte, jab tak koi container dono networks pe attached na
+#    ho (jaise hamara fastapi_app).
+#    backend-net ko `internal: true` set karne se uska default gateway ka
+#    route hi hata diya jaata hai — isliye db container na to host se
+#    reachable hai, na internet se. Sirf fastapi_app (jo dono networks pe
+#    hai) db tak pahunch sakta hai.
+#
+# 3. CGROUPS (Resource Limits)
+#    `deploy.resources.limits` Linux cgroups (v2) mein translate hota hai,
+#    jo underlying WSL2 kernel enforce karta hai. CPU limit CFS bandwidth
+#    control se enforce hoti hai, memory limit memory-cgroup controller se
+#    (limit cross karne pe container ka process OOM-kill ho jaata hai).
+#    Bina cgroup limits ke, ek inefficient/unvectorized script CPU/RAM
+#    unbounded use kar sakta hai aur same kernel share karne wale baaki
+#    containers ko starve kar sakta hai. Cgroups har container ke liye
+#    hard ceiling set karte hain, chahe code quality kaisi bhi ho.
+# ============================================================================
+
+services:
+  fastapi_app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: heart_disease_api
+    ports:
+      - "8000:8000"
+    networks:
+      - frontend-net
+      - backend-net
+    volumes:
+      - model-artifacts:/app/model:ro
+      - telemetry-logs:/app/logs
+    environment:
+      - DB_HOST=db
+      - DB_PORT=5432
+      - DB_NAME=squad_db
+      - DB_USER=squad_user
+      - DB_PASSWORD=squad_pass
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "0.75"
+          memory: 512M
+        reservations:
+          cpus: "0.25"
+          memory: 256M
+    depends_on:
+      - db
+    restart: unless-stopped
+
+  db:
+    image: postgres:16-alpine
+    container_name: squad_backend_db
+    networks:
+      - backend-net
+    environment:
+      - POSTGRES_DB=squad_db
+      - POSTGRES_USER=squad_user
+      - POSTGRES_PASSWORD=squad_pass
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+    restart: unless-stopped
+    # NOTE: yahan "ports:" jaan-boojh kar nahi diya — db ka koi port host
+    # ko publish nahi hona chahiye, warna outside se reachable ho jayega.
+
+networks:
+  frontend-net:
+    driver: bridge
+  backend-net:
+    driver: bridge
+    internal: true   # host/internet ka route nahi milega — isolation
+
+volumes:
+  model-artifacts:
+    name: heart_model_artifacts
+  telemetry-logs:
+    name: heart_telemetry_logs
+  db-data:
+    name: squad_db_datass

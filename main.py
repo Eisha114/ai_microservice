@@ -5,16 +5,27 @@ from pydantic import BaseModel, Field
 import joblib
 import json
 import numpy as np
+import logging
+import os
 
 app = FastAPI(title="Heart Disease Prediction Microservice", version="1.0")
+
+# Logging setup — writes to shared volume for telemetry persistence
+LOG_DIR = "/app/logs"
+os.makedirs(LOG_DIR, exist_ok=True)
+
+logging.basicConfig(
+    filename=os.path.join(LOG_DIR, "predictions.log"),
+    level=logging.INFO,
+    format="%(asctime)s | %(message)s"
+)
+prediction_logger = logging.getLogger("predictions")
 
 # Load model, scaler, bounds, feature order 
 model = joblib.load("model/heart_model.pkl")
 scaler = joblib.load("model/heart_scaler.pkl")
-
 with open("model/bounds.json") as f:
     BOUNDS = json.load(f)
-
 with open("model/feature_order.json") as f:
     FEATURE_ORDER = json.load(f)
 
@@ -65,14 +76,32 @@ def predict(data: HeartInput):
     # Scale
     scaled = scaler.transform(input_array)
 
-    # ssssssPredict
+    # Predict
     prediction = model.predict(scaled)[0]
     probability = model.predict_proba(scaled)[0].max()
 
-    return PredictionResponse(
+    result = PredictionResponse(
         heart_disease_prediction=int(prediction),
         probability=round(float(probability), 4)
     )
+
+    # Log prediction to shared telemetry volume (Day 22 requirement)
+    prediction_logger.info(f"input={input_dict} | prediction={result.dict()}")
+
+    return result
+
+@app.get("/health")
+def health_check():
+    return {"status": "healthy"}
+
+@app.get("/metrics")
+def get_metrics():
+    log_path = os.path.join(LOG_DIR, "predictions.log")
+    if not os.path.exists(log_path):
+        return {"total_predictions": 0}
+    with open(log_path, "r") as f:
+        count = len(f.readlines())
+    return {"total_predictions": count}
 
 @app.get("/")
 def root():
